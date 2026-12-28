@@ -18,7 +18,6 @@ pub struct Config {
 pub(crate) struct RouteConfig {
     upstream: String,
     host_header: Option<String>,
-    audience_env: String,
     token_env: Option<String>,
     token_file: Option<String>,
     token_header: Option<String>,
@@ -27,12 +26,12 @@ pub(crate) struct RouteConfig {
 pub(crate) struct Route {
     pub uri: Uri,
     pub host: HeaderValue,
-    pub audience: String,
     pub name: HeaderName,
     pub secret: HeaderValue,
 }
 pub struct Settings {
     pub(crate) issuer: String,
+    pub(crate) audience: String,
     pub(crate) origin: String,
     pub(crate) routes: HashMap<String, Route>,
 }
@@ -62,7 +61,11 @@ impl Config {
         );
         ensure!(!self.routes.is_empty(), "no routes");
         let mut routes = HashMap::new();
-        let mut audiences = HashSet::new();
+        let audience = var("CF_AUD").context("CF_AUD missing")?;
+        ensure!(
+            audience.len() == 64 && audience.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid CF_AUD, expected a 64-character hex Access application AUD"
+        );
         let mut secrets = HashSet::new();
         for (path, r) in self.routes {
             ensure!(
@@ -88,13 +91,6 @@ impl Config {
                 "invalid Host on /{path}"
             );
             let host = HeaderValue::from_str(host)?;
-            let audience = var(&r.audience_env).context(format!("missing audience on /{path}"))?;
-            ensure!(
-                audience.len() == 64
-                    && audience.bytes().all(|c| c.is_ascii_hexdigit())
-                    && audiences.insert(audience.clone()),
-                "invalid or repeated Access AUD on /{path}"
-            );
             let token = match (r.token_env, r.token_file) {
                 (Some(key), None) => var(&key).context(format!("missing secret on /{path}"))?,
                 (None, Some(file)) => fs::read_to_string(file)
@@ -131,7 +127,6 @@ impl Config {
                 Route {
                     uri,
                     host,
-                    audience,
                     name,
                     secret,
                 },
@@ -139,6 +134,7 @@ impl Config {
         }
         Ok(Settings {
             issuer: format!("https://{team}.cloudflareaccess.com"),
+            audience,
             origin: self.public_origin,
             routes,
         })

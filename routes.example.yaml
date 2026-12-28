@@ -3,16 +3,13 @@ routes:
   orca:
     upstream: http://host.docker.internal:8765/mcp
     host_header: 127.0.0.1:8765
-    audience_env: CF_AUD_ORCA
     token_env: ORCA_MCP_TOKEN
     token_header: X-Orca-Bridge-Token
   mt5:
     upstream: http://host.docker.internal:22346/mcp
     host_header: 127.0.0.1:22346
-    audience_env: CF_AUD_MT5
     token_env: MT5_MCP_TOKEN
-  # Enable only when the service has its own MCP endpoint and Access app.
+  # Enable only when the service has its own MCP endpoint and credential.
   # morning-brief:
   #   upstream: http://morning-brief:8080/mcp
-  #   audience_env: CF_AUD_MORNING_BRIEF
   #   token_env: MORNING_BRIEF_MCP_TOKEN

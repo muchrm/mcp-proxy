@@ -9,16 +9,15 @@ fn fixtures() -> Value {
 }
 fn spec() -> Value {
     json!({"public_origin":"https://mcp.example.org","routes":{
-        "orca":{"upstream":"http://host.docker.internal:8765/mcp","host_header":"127.0.0.1:8765","token_header":"X-Orca-Bridge-Token","token_env":"ORCA","audience_env":"AUD1"},
-        "mt5":{"upstream":"http://host.docker.internal:22346/mcp","token_env":"MT5","audience_env":"AUD2"}
+        "orca":{"upstream":"http://host.docker.internal:8765/mcp","host_header":"127.0.0.1:8765","token_header":"X-Orca-Bridge-Token","token_env":"ORCA"},
+        "mt5":{"upstream":"http://host.docker.internal:22346/mcp","token_env":"MT5"}
     }})
 }
 fn load(spec: Value) -> anyhow::Result<Settings> {
     serde_json::from_value::<Config>(spec)?.resolve(|name| {
         Some(match name {
             "CF_TEAM" => "team".into(),
-            "AUD1" => "a".repeat(64),
-            "AUD2" => "b".repeat(64),
+            "CF_AUD" => "a".repeat(64),
             "ORCA" => "orca-secret".into(),
             "MT5" => "mt5-secret".into(),
             _ => return None,
@@ -58,12 +57,12 @@ fn run(f: impl Future<Output = ()>) {
         .block_on(f);
 }
 #[test]
-fn credentials_are_isolated() {
+fn one_jwt_authorizes_both_routes_but_credentials_are_isolated() {
     run(async {
         let p = proxy();
         for name in ["orca", "mt5"] {
             let r = p
-                .prepare(req(&format!("/{name}"), name), 1500)
+                .prepare(req(&format!("/{name}"), "shared"), 1500)
                 .await
                 .unwrap();
             let h = r.headers();
@@ -87,20 +86,20 @@ fn jwt_checks_signature_algorithm_issuer_aud_lifetime_and_type() {
     run(async {
         let p = proxy();
         for (name, time) in [
-            ("mt5", 1500),
+            ("wrong_aud", 1500),
             ("issuer", 1500),
             ("alg", 1500),
             ("kid", 1500),
             ("kind", 1500),
-            ("orca", 999),
-            ("orca", 2000),
+            ("shared", 999),
+            ("shared", 2000),
         ] {
             assert_eq!(
                 p.prepare(req("/orca", name), time).await.unwrap_err(),
                 Code::UNAUTHORIZED
             );
         }
-        let mut r = req("/orca", "orca");
+        let mut r = req("/orca", "shared");
         let mut token = r.headers()["cf-access-jwt-assertion"].as_bytes().to_vec();
         let offset = token.len() - 10;
         token[offset] = if token[offset] == b'A' { b'B' } else { b'A' };
@@ -116,7 +115,7 @@ fn missing_and_duplicate_assertions_fail_closed() {
     run(async {
         let p = proxy();
         for duplicate in [false, true] {
-            let mut r = req("/orca", "orca");
+            let mut r = req("/orca", "shared");
             if duplicate {
                 r.headers_mut()
                     .append("cf-access-jwt-assertion", HeaderValue::from_static("extra"));
@@ -138,9 +137,9 @@ fn exact_paths_only_and_origin_validation() {
             "/orca?target=evil",
             "/mt5/../orca",
         ] {
-            assert!(p.prepare(req(path, "orca"), 1500).await.is_err());
+            assert!(p.prepare(req(path, "shared"), 1500).await.is_err());
         }
-        let mut r = req("/orca", "orca");
+        let mut r = req("/orca", "shared");
         r.headers_mut()
             .insert("origin", HeaderValue::from_static("https://attacker.test"));
         assert_eq!(p.prepare(r, 1500).await.unwrap_err(), Code::FORBIDDEN);
@@ -151,11 +150,11 @@ fn methods_and_body_limit() {
     run(async {
         let p = proxy();
         for method in [Method::GET, Method::DELETE, Method::PUT] {
-            let mut r = req("/mt5", "mt5").map(|_| Full::new(Bytes::new()));
+            let mut r = req("/mt5", "shared").map(|_| Full::new(Bytes::new()));
             *r.method_mut() = method.clone();
             assert_eq!(p.prepare(r, 1500).await.is_ok(), method != Method::PUT);
         }
-        let r = req("/mt5", "mt5").map(|_| Full::new(Bytes::from(vec![0; 2097153])));
+        let r = req("/mt5", "shared").map(|_| Full::new(Bytes::from(vec![0; 2097153])));
         assert_eq!(
             p.prepare(r, 1500).await.unwrap_err(),
             Code::PAYLOAD_TOO_LARGE
@@ -163,11 +162,28 @@ fn methods_and_body_limit() {
     })
 }
 #[test]
+fn shared_audience_required_and_validated_at_startup() {
+    for aud in [
+        None,
+        Some(String::new()),
+        Some("a".repeat(63)),
+        Some("z".repeat(64)),
+    ] {
+        let config: Config = serde_json::from_value(spec()).unwrap();
+        let result = config.resolve(|key| match key {
+            "CF_TEAM" => Some("team".into()),
+            "CF_AUD" => aud.clone(),
+            _ => Some(key.to_owned()),
+        });
+        assert!(result.err().unwrap().to_string().contains("CF_AUD"));
+    }
+}
+#[test]
 fn bad_config_is_rejected() {
     for (field, value) in [
         ("token_env", "MISSING"),
         ("token_env", "MT5"),
-        ("audience_env", "AUD2"),
+        ("audience_env", "OLD_AUD"),
         ("token_header", "Host"),
         ("unknown", "foo"),
         ("upstream", "http://user@host/mcp"),
@@ -228,7 +244,7 @@ fn http1_orca_handshake_and_sse_over_duplex() {
             .await
             .unwrap();
         tokio::spawn(conn);
-        let mut r = proxy().prepare(req("/orca", "orca"), 1500).await.unwrap();
+        let mut r = proxy().prepare(req("/orca", "shared"), 1500).await.unwrap();
         *r.uri_mut() = r.uri().path().parse().unwrap();
         let resp = downstream(tx.send_request(r).await.unwrap());
         assert_eq!(resp.headers()["content-type"], "text/event-stream");

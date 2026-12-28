@@ -156,7 +156,7 @@ fn expired_cache_denies_valid_jwt() {
             assert!(!state.ready().await);
             assert!(
                 !state
-                    .accepts(vectors["orca"].as_str().unwrap(), &"a".repeat(64), 1500)
+                    .accepts(vectors["shared"].as_str().unwrap(), &"a".repeat(64), 1500)
                     .await
             );
         })

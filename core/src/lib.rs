@@ -157,7 +157,9 @@ impl Proxy {
             .next()
             .and_then(|v| v.to_str().ok())
             .ok_or(Code::UNAUTHORIZED)?;
-        if assertions.next().is_some() || !self.access.accepts(jwt, &route.audience, now).await {
+        if assertions.next().is_some()
+            || !self.access.accepts(jwt, &self.config.audience, now).await
+        {
             return Err(Code::UNAUTHORIZED);
         }
         if headers.contains_key("content-encoding") {
