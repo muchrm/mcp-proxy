@@ -7,3 +7,4 @@ routes.yaml
 .secrets-*/
 /compose.override.yaml
 .DS_Store
+usage.sqlite3*

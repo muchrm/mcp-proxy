@@ -9,6 +9,7 @@ services:
       # Keep dynamic route variables from .env, but clear the connector credential.
       TUNNEL_TOKEN: ""
     volumes:
+      - usage-data:/var/lib/mcp-proxy
       - type: bind
         source: ./routes.yaml
         target: /etc/mcp-proxy/routes.yaml
@@ -41,3 +42,5 @@ networks:
   mcp-internal:
     external: true
     name: mcp-internal
+volumes:
+  usage-data:
