@@ -273,3 +273,74 @@ fn readiness_and_unauthenticated_request_without_sockets() {
         );
     })
 }
+
+#[test]
+fn metadata_ignores_untrusted_headers_and_rejected_bodies() {
+    run(async {
+        let p = proxy();
+        for vector in ["shared", "wrong_aud"] {
+            let mut r = req("/orca",vector).map(|_| Full::new(Bytes::from_static(
+                br#"{"method":"tools/call","params":{"name":"list_bots","arguments":{"token":"private"}}}"#)));
+            r.headers_mut().insert(
+                "cf-access-authenticated-user-email",
+                HeaderValue::from_static("forged@example.org"),
+            );
+            r.headers_mut()
+                .insert("mcp-name", HeaderValue::from_static("forged"));
+            let mut meta = Metadata::default();
+            let res = p.prepare_logged(r, 1500, &mut meta).await;
+            if vector == "shared" {
+                assert!(res.is_ok());
+                assert_eq!(meta.actor, "verified");
+                assert_eq!(meta.method, "tools/call");
+                assert_eq!(meta.tool, "list_bots");
+            } else {
+                assert_eq!(res.unwrap_err(), Code::UNAUTHORIZED);
+                assert_eq!(meta.actor, "unknown");
+                assert_eq!(meta.method, "-");
+                assert_eq!(meta.tool, "-");
+            }
+        }
+    })
+}
+
+#[test]
+fn logger_records_only_known_routes_and_survives_reopen() {
+    let path = std::env::temp_dir().join(format!(
+        "mcp-usage-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let file = path.join("usage.sqlite3");
+    run(async {
+        let mut p = proxy();
+        p.logger = Some(usage::Usage::at_test_path(file.clone()).start().unwrap());
+        for uri in ["/healthz", "/unknown", "/orca?token=secret", "/mt5"] {
+            let _ = p
+                .handle(Request::get(uri).body(Full::new(Bytes::new())).unwrap())
+                .await;
+        }
+    });
+    let db =
+        rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    for _ in 0..100 {
+        if db
+            .query_row("SELECT count(*) FROM calls", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            == 2
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result=db.query_row("SELECT group_concat(route||':'||actor||':'||status) FROM (SELECT * FROM calls ORDER BY rowid)",[],|r|r.get::<_,String>(0)).unwrap();
+    assert_eq!(result, "/orca:unknown:400,/mt5:unknown:401");
+    drop(db);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(path).unwrap();
+}

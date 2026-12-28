@@ -5,6 +5,7 @@
 !src/*.rs
 !core/
 !core/Cargo.toml
+!core/Cargo.lock
 !core/src/
 !core/src/*.rs
 !core/src/test-vectors.json

@@ -25,7 +25,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 
    Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag and `ORCA_MCP_TOKEN` to the raw bridge credential in `.env`. Only Orca is enabled by default. Check the session permissions granted by the bridge before publishing. To add MT5, verify the permitted tools on the MT5 server, set `MT5_MCP_TOKEN` and uncomment the MT5 block in `routes.yaml`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
 
-4. Start the stack. See [Optional diagnostics](#optional-diagnostics) to check connectivity before startup.
+4. Start the stack. See [Optional diagnostics](#optional-diagnostics) for local checks and the live network probe.
 
    ```sh
    docker network create mcp-internal
@@ -46,16 +46,16 @@ This Compose stack requires a dedicated tunnel token. If you already have a conn
 
 ## Optional diagnostics
 
-Run these commands from the project directory to check Compose, the connector and upstream connectivity without starting the tunnel.
+Run these commands from the project directory to validate Compose, the connector binary and the route configuration before startup.
 
 ```sh
 docker compose config --quiet
 docker compose run --rm --no-deps cloudflared --version
 docker compose build mcp-proxy
-docker compose run --rm --no-deps mcp-proxy --probe
+docker compose run --rm --no-deps mcp-proxy --check
 ```
 
-The probe sends unauthenticated GET requests from Docker. A 401 or 405 indicates that the endpoint responded. Verify the upstream credentials separately through an authenticated MCP connection.
+Once the proxy is running, use `docker compose exec -T mcp-proxy mcp-proxy --probe` for unauthenticated upstream GETs. A one-off container has a different IP and may receive 404 from Morning Brief even when the live proxy works. A 401 or 405 indicates that the endpoint responded. Verify the upstream credentials separately through an authenticated MCP connection.
 
 ## Migrating from per-route audiences
 
@@ -76,11 +76,34 @@ Use `token_header: X-Project-Token` for raw custom headers. The default is `Auth
 After changing routes, credentials or mounts, run:
 
 ```sh
-docker compose run --rm --no-deps mcp-proxy --probe &&
-docker compose up -d --no-deps --force-recreate --wait mcp-proxy
+docker compose run --rm --no-deps mcp-proxy --check &&
+docker compose up -d --no-deps --force-recreate --wait mcp-proxy &&
+docker compose exec -T mcp-proxy mcp-proxy --probe
 ```
 
 This leaves the connector and upstream services running. Verify the new route with a read-only MCP call.
+
+## Usage history
+
+Run these from the deployed Compose project. The first command shows the newest 30 calls. The limit accepts 1 to 1000.
+
+```sh
+docker compose exec -T mcp-proxy mcp-proxy --usage
+docker compose exec -T mcp-proxy mcp-proxy --usage --route /orca --tool list_bots --limit 10
+docker compose exec -T mcp-proxy mcp-proxy --usage --route /morning-brief --limit 50
+```
+
+The columns show UTC request time, verified Access email (fallback subject ID or `verified`), route, MCP method, tool name, HTTP status and milliseconds until response headers. Calls rejected before identity verification show `unknown`. An account shared across clients cannot distinguish ChatGPT from another client. HTTP 200 can include an MCP error. Streaming bodies are never inspected.
+
+Only configured routes are recorded. Health checks, unknown routes, query strings, headers, request IDs, arguments and results are excluded. Only recognized methods and simple tool names from authenticated requests are shown. Treat tool names as client-supplied labels. Docker administrators can read this personal data. Logs begin at deployment and are best effort. A full queue, shutdown or write failure can lose entries.
+
+Set `USAGE_LOG_RETENTION_DAYS=7` in `.env` to change the rolling window (positive whole days, default 7), then run:
+
+```sh
+docker compose up -d --no-deps --force-recreate --wait mcp-proxy
+```
+
+The CLI hides expired entries immediately. SQLite deletes expired rows on startup and every five minutes, including when idle. Shortening the window deletes older records. The private `usage-data` volume persists across recreates. Removing that volume deletes the history. No additional port or database service is required. Native runs default to `usage.sqlite3` in the working directory. Use `USAGE_LOG_DB` to point to a private writable path for native runs.
 
 ## Boundaries
 

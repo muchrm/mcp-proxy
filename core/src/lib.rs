@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+pub mod usage;
 use auth::Access;
 use bytes::Bytes;
 pub use config::{Config, Settings};
@@ -10,8 +11,10 @@ use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::TokioExecutor,
 };
+use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::timeout;
+use usage::{Event, Logger, Metadata};
 
 type Reply = Response<UnsyncBoxBody<Bytes, hyper::Error>>;
 const REQ_HEADERS: &[&str] = &[
@@ -34,6 +37,7 @@ const RESP_HEADERS: &[&str] = &[
 pub struct Proxy {
     config: Settings,
     access: Access,
+    logger: Option<Logger>,
     client: Client<HttpConnector, Full<Bytes>>,
 }
 
@@ -113,7 +117,9 @@ impl Settings {
 impl Proxy {
     pub async fn start(config: Settings) -> anyhow::Result<Self> {
         let access = Access::start(config.issuer.clone()).await?;
-        Ok(Self::new(config, access))
+        let mut proxy = Self::new(config, access);
+        proxy.logger = Some(usage::Usage::from_env()?.start()?);
+        Ok(proxy)
     }
     fn new(config: Settings, access: Access) -> Self {
         let client = http_client();
@@ -121,13 +127,28 @@ impl Proxy {
             config,
             access,
             client,
+            logger: None,
         }
     }
 
+    #[cfg(test)]
     async fn prepare<B: Body<Data = Bytes>>(
         &self,
         req: Request<B>,
         now: u64,
+    ) -> Result<Request<Full<Bytes>>, Code>
+    where
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        self.prepare_logged(req, now, &mut Metadata::default())
+            .await
+    }
+
+    async fn prepare_logged<B: Body<Data = Bytes>>(
+        &self,
+        req: Request<B>,
+        now: u64,
+        meta: &mut Metadata,
     ) -> Result<Request<Full<Bytes>>, Code>
     where
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -157,11 +178,14 @@ impl Proxy {
             .next()
             .and_then(|v| v.to_str().ok())
             .ok_or(Code::UNAUTHORIZED)?;
-        if assertions.next().is_some()
-            || !self.access.accepts(jwt, &self.config.audience, now).await
-        {
+        if assertions.next().is_some() {
             return Err(Code::UNAUTHORIZED);
         }
+        meta.actor = self
+            .access
+            .identity(jwt, &self.config.audience, now)
+            .await
+            .ok_or(Code::UNAUTHORIZED)?;
         if headers.contains_key("content-encoding") {
             return Err(Code::UNSUPPORTED_MEDIA_TYPE);
         }
@@ -188,6 +212,11 @@ impl Proxy {
         if parts.method != Method::POST && !data.is_empty() {
             return Err(Code::BAD_REQUEST);
         }
+        if parts.method == Method::POST {
+            meta.rpc(&data);
+        } else {
+            meta.method = parts.method.to_string();
+        }
         let mut out = Request::builder()
             .uri(route.uri.clone())
             .method(parts.method)
@@ -213,10 +242,28 @@ impl Proxy {
         let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
             return simple(Code::SERVICE_UNAVAILABLE);
         };
-        let upstream = match self.prepare(req, now.as_secs()).await {
-            Ok(req) => req,
-            Err(code) => return simple(code),
+        let Some((route, _)) = self.config.routes.get_key_value(req.uri().path()) else {
+            return simple(Code::NOT_FOUND);
         };
+        let started = Instant::now();
+        let mut meta = Metadata::default();
+        let reply = match self.prepare_logged(req, now.as_secs(), &mut meta).await {
+            Ok(upstream) => self.forward(upstream).await,
+            Err(code) => simple(code),
+        };
+        if let Some(logger) = &self.logger {
+            logger.record(Event {
+                ts: now.as_secs(),
+                route: route.clone(),
+                meta,
+                status: reply.status().as_u16(),
+                ms: started.elapsed().as_millis() as u64,
+            });
+        }
+        reply
+    }
+
+    async fn forward(&self, upstream: Request<Full<Bytes>>) -> Reply {
         // Only time out response headers. SSE streams must remain unbuffered.
         match timeout(Duration::from_secs(120), self.client.request(upstream)).await {
             Ok(Ok(response)) => downstream(response),

@@ -37,10 +37,20 @@ struct Claims {
     nbf: Option<u64>,
     #[serde(rename = "type")]
     kind: String,
+    email: Option<String>,
+    sub: Option<String>,
+}
+
+fn actor(email: Option<String>, sub: Option<String>) -> String {
+    [email, sub]
+        .into_iter()
+        .flatten()
+        .find(|v| (1..=254).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_graphic()))
+        .unwrap_or_else(|| "verified".into())
 }
 
 impl Jwks {
-    fn check(&self, jwt: &str, issuer: &str, audience: &str, now: u64) -> Option<()> {
+    fn check(&self, jwt: &str, issuer: &str, audience: &str, now: u64) -> Option<String> {
         if jwt.len() > 16384 {
             return None;
         }
@@ -74,7 +84,7 @@ impl Jwks {
             && c.exp > now
             && c.iat <= now
             && c.nbf.is_none_or(|t| t <= now))
-        .then_some(())
+        .then(|| actor(c.email, c.sub))
     }
 }
 
@@ -133,10 +143,12 @@ impl Access {
     pub(crate) async fn ready(&self) -> bool {
         self.cache.read().await.0.elapsed() < Duration::from_secs(3600)
     }
-    pub(crate) async fn accepts(&self, token: &str, aud: &str, now: u64) -> bool {
+    pub(crate) async fn identity(&self, token: &str, aud: &str, now: u64) -> Option<String> {
         let state = self.cache.read().await;
-        state.0.elapsed() < Duration::from_secs(3600)
-            && state.1.check(token, &self.issuer, aud, now).is_some()
+        if state.0.elapsed() >= Duration::from_secs(3600) {
+            return None;
+        }
+        state.1.check(token, &self.issuer, aud, now)
     }
 }
 
@@ -155,9 +167,20 @@ fn expired_cache_denies_valid_jwt() {
             state.cache.write().await.0 -= Duration::from_secs(3601);
             assert!(!state.ready().await);
             assert!(
-                !state
-                    .accepts(vectors["shared"].as_str().unwrap(), &"a".repeat(64), 1500)
+                state
+                    .identity(vectors["shared"].as_str().unwrap(), &"a".repeat(64), 1500)
                     .await
+                    .is_none()
             );
         })
+}
+
+#[test]
+fn verified_actor_prefers_email_and_falls_back_safely() {
+    assert_eq!(
+        actor(Some("dev@example.org".into()), Some("id".into())),
+        "dev@example.org"
+    );
+    assert_eq!(actor(Some("x\nInjected".into()), Some("id".into())), "id");
+    assert_eq!(actor(None, Some("x".repeat(255))), "verified");
 }
