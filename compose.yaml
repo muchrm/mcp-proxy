@@ -19,6 +19,8 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    networks:
+      mcp-internal:
 
   cloudflared:
     image: cloudflare/cloudflared:2026.12.2
@@ -33,3 +35,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    networks:
+      mcp-internal:
+networks:
+  mcp-internal:
+    external: true
+    name: mcp-internal

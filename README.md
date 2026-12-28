@@ -28,6 +28,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 4. Start the stack. See [Optional diagnostics](#optional-diagnostics) to check connectivity before startup.
 
    ```sh
+   docker network create mcp-internal
    docker compose up -d --build --wait
    docker compose ps
    docker compose logs --tail 20 cloudflared
