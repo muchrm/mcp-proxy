@@ -1,4 +1,5 @@
 services:
+  # Use Compose DNS on the project network. No published host ports.
   mcp-proxy:
     build: .
     image: local/mcp-proxy:latest

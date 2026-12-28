@@ -5,10 +5,11 @@ routes:
     host_header: 127.0.0.1:8765
     token_env: ORCA_MCP_TOKEN
     token_header: X-Orca-Bridge-Token
-  mt5:
-    upstream: http://host.docker.internal:22346/mcp
-    host_header: 127.0.0.1:22346
-    token_env: MT5_MCP_TOKEN
+  # Optional. Verify MT5 tool permissions before enabling this route.
+  # mt5:
+  #   upstream: http://host.docker.internal:22346/mcp
+  #   host_header: 127.0.0.1:22346
+  #   token_env: MT5_MCP_TOKEN
   # Enable only when the service has its own MCP endpoint and credential.
   # morning-brief:
   #   upstream: http://morning-brief:8080/mcp

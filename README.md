@@ -2,12 +2,12 @@
 
 Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudflare Access application covers the entire hostname. Each route has an exact public path and a separate upstream credential. Clients register each URL separately. Tools, sessions and permissions stay with each server.
 
-| Public example | Private Docker destination | Credential |
+| Public endpoint | Private Docker destination | Credential |
 | --- | --- | --- |
 | `https://mcp.muchrm.me/orca` | `host.docker.internal:8765/mcp` | `X-Orca-Bridge-Token` |
-| `https://mcp.muchrm.me/mt5` | `host.docker.internal:22346/mcp` | Bearer |
+| `https://mcp.muchrm.me/mt5` (disabled in the sample) | `host.docker.internal:22346/mcp` | Bearer |
 
-Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. The existing Orca tunnel is independent of this stack.
+Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. The existing Orca tunnel is independent of this stack. Port 9080 is the internal service port. OrbStack can still route local Mac traffic to containers, so the proxy validates Access JWTs on every MCP route.
 
 ## Deploy on OrbStack
 
@@ -23,7 +23,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 
    In `.env`, set [TUNNEL_TOKEN](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token) to the raw connector token. Only `cloudflared` receives its value. Compose clears it for the proxy and keeps route credentials out of the connector. Unset any exported `TUNNEL_TOKEN` that would override the file. Keep `.env` private and use `docker compose config --quiet` to avoid printing secrets. To rotate, edit `.env` and run `docker compose up -d --force-recreate cloudflared`.
 
-   Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag, and the raw secrets in `.env`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
+   Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag and `ORCA_MCP_TOKEN` to the raw bridge credential in `.env`. Only Orca is enabled by default. Check the session permissions granted by the bridge before publishing. To add MT5, verify the permitted tools on the MT5 server, set `MT5_MCP_TOKEN` and uncomment the MT5 block in `routes.yaml`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
 
 4. Start the stack. See [Optional diagnostics](#optional-diagnostics) to check connectivity before startup.
 
@@ -58,7 +58,7 @@ The probe sends unauthenticated GET requests from Docker. A 401 or 405 indicates
 
 ## Migrating from per-route audiences
 
-Remove every `audience_env` entry from the YAML and replace the old per-route AUD variables with the single hostname application's `CF_AUD`. Keep the separate server tokens. Rebuild and recreate the container. Legacy YAML is rejected at startup. Verify that one approved account reaches both endpoints and a denied account reaches neither.
+Remove every `audience_env` entry from the YAML and replace the old per-route AUD variables with the single hostname application's `CF_AUD`. Keep the separate server tokens. Rebuild and recreate the container. Legacy YAML is rejected at startup. Verify that one approved account reaches the enabled endpoints and a denied account reaches none.
 
 ## Add another MCP
 

@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY --from=build /build/target/release/mcp-proxy /usr/local/bin/mcp-proxy
 ENV ROUTES_FILE=/etc/mcp-proxy/routes.yaml BIND_ADDR=0.0.0.0:9080
 USER 65532:65532
-EXPOSE 9080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["curl","-fsS","--max-time","3","http://127.0.0.1:9080/healthz"]
 ENTRYPOINT ["/usr/local/bin/mcp-proxy"]
