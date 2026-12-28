@@ -4,6 +4,9 @@ services:
     image: local/mcp-proxy:latest
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Keep dynamic route variables from .env, but clear the connector credential.
+      TUNNEL_TOKEN: ""
     volumes:
       - type: bind
         source: ./routes.yaml
@@ -22,14 +25,10 @@ services:
     depends_on:
       mcp-proxy:
         condition: service_healthy
-    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel_token"]
-    secrets:
-      - tunnel_token
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in .env}"
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-
-secrets:
-  tunnel_token:
-    file: ./.secrets/tunnel-token

@@ -19,17 +19,16 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
    cp -n .env.example .env
    chmod 600 .env
    cp -n routes.example.yaml routes.yaml
-   ./set-tunnel-token.sh
    ```
 
-   Paste the tunnel token into the hidden prompt. Keep it out of `.env`. Only the connector mounts `.secrets/tunnel-token` as a [Compose secret](https://docs.docker.com/compose/how-tos/use-secrets/) for [--token-file](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token-file). The private directory must remain mode 0700. To rotate, run the script again and then `docker compose up -d --force-recreate cloudflared`.
+   In `.env`, set [TUNNEL_TOKEN](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token) to the raw connector token. Only `cloudflared` receives its value. Compose clears it for the proxy and keeps route credentials out of the connector. Unset any exported `TUNNEL_TOKEN` that would override the file. Keep `.env` private and use `docker compose config --quiet` to avoid printing secrets. To rotate, edit `.env` and run `docker compose up -d --force-recreate cloudflared`.
 
    Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag, and the raw secrets in `.env`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
 
-4. Run the checks and start the service.
+4. Start the stack. Optionally run `./preflight.sh` first to test connectivity before starting the tunnel.
 
    ```sh
-   ./preflight.sh && docker compose up -d --wait
+   docker compose up -d --build --wait
    docker compose ps
    docker compose logs --tail 20 cloudflared
    docker compose exec mcp-proxy curl -si http://127.0.0.1:9080/orca
@@ -42,7 +41,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 5. Confirm the tunnel is healthy in Cloudflare. Compose waits for proxy readiness before starting the connector. A running connector alone does not confirm a registered connection. In **Networking → Tunnels**, open the tunnel and add a published application route. Set hostname `mcp.muchrm.me`, leave Path blank, choose type **HTTP** and URL `mcp-proxy:9080`. For a single combined field enter `http://mcp-proxy:9080`. The service name resolves on the Compose network. Do not point this route at localhost. Keep the Access assertion header intact.
 6. Verify an unauthenticated public call is challenged by Access. Connect one URL at a time. Verify OAuth, MCP initialize and tools/list with the intended identity, then verify a denied identity. Check the tool list before permitting any writes. Keep the old Orca tunnel until the new connection passes. To roll back, remove the new published route and run `docker compose down` in this project.
 
-If an existing Docker connector already serves this hostname, use only one connector setup. To keep that connector, attach it and the proxy to a common network, then run `docker compose up -d --build mcp-proxy` only. The bundled connector is the default for a dedicated tunnel.
+This Compose stack requires a dedicated tunnel token. If you already have a connector serving the hostname, avoid starting an extra replica by accident.
 
 ## Migrating from per-route audiences
 
