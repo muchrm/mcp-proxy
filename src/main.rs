@@ -1,7 +1,11 @@
 use anyhow::{Context, Result};
-use axum::{Router, body::Body, extract::Request};
+use axum::{
+    Router,
+    body::Body,
+    extract::{ConnectInfo, Request},
+};
 use mcp_proxy_core::{Config, Proxy};
-use std::{env, fs, sync::Arc};
+use std::{env, fs, net::SocketAddr, sync::Arc};
 
 fn main() -> Result<()> {
     let path = env::var("ROUTES_FILE").unwrap_or_else(|_| "routes.yaml".into());
@@ -20,14 +24,29 @@ fn main() -> Result<()> {
             return config.probe().await;
         }
         let proxy = Arc::new(Proxy::start(config).await?);
-        let router = Router::new().fallback(move |req: Request| {
-            let proxy = proxy.clone();
-            async move { proxy.handle(req).await.map(Body::new) }
-        });
+        let router = Router::new().fallback(
+            move |ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request| {
+                let proxy = proxy.clone();
+                async move {
+                    // Only the container health check may query readiness, even through the tunnel.
+                    if !origin_allowed(peer, req.uri().path()) {
+                        return axum::http::Response::builder()
+                            .status(404)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    proxy.handle(req).await.map(Body::new)
+                }
+            },
+        );
         let addr = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:9080".into());
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         eprintln!("MCP proxy listening on {addr}");
-        axum::serve(listener, router).await?;
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
         Ok(())
     })
 }
@@ -35,4 +54,19 @@ fn main() -> Result<()> {
 #[test]
 fn sample_routes_parse() {
     serde_yaml_ng::from_str::<Config>(include_str!("../routes.example.yaml")).unwrap();
+}
+
+fn origin_allowed(peer: SocketAddr, path: &str) -> bool {
+    path != "/healthz" || peer.ip().is_loopback()
+}
+
+#[test]
+fn health_check_only_accepts_loopback_peers() {
+    let tunnel = "172.20.0.3:5000".parse().unwrap();
+    assert!(!origin_allowed(tunnel, "/healthz"));
+    assert!(origin_allowed(tunnel, "/orca"));
+    assert!(origin_allowed(
+        "127.0.0.1:5000".parse().unwrap(),
+        "/healthz"
+    ));
 }

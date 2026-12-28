@@ -7,11 +7,11 @@ Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudf
 | `https://mcp.muchrm.me/orca` | `host.docker.internal:8765/mcp` | `X-Orca-Bridge-Token` |
 | `https://mcp.muchrm.me/mt5` | `host.docker.internal:22346/mcp` | Bearer |
 
-These are configuration examples. No domain, Cloudflare policy, tunnel or existing service is changed by this repository.
+Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. Caddy and the existing Orca tunnel are independent of this stack.
 
 ## Deploy on OrbStack
 
-1. Use the existing external Docker network `personal-proxy` shared by Caddy. No host ports are published. The proxy needs outbound HTTPS to the configured Cloudflare team domain.
+1. Create a dedicated remotely managed [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/) for this stack. Keep its published routes empty until Access is configured. Copy only its tunnel token. Compose runs the connector, so skip installing a host service. Reusing an active tunnel token adds a replica and may route unrelated traffic here. The proxy needs outbound HTTPS to the Cloudflare team domain.
 2. In Cloudflare Zero Trust create one self-hosted Access application for `mcp.muchrm.me` with the path left blank. Check for overlapping [path-specific applications](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/) that could override this policy. Enable [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) for compatible clients. Restrict the policy to identities trusted to access **every** configured route. Copy the application AUD to `CF_AUD`. Keep the hostname closed until the policies and origin work. Do not configure a bypass.
 3. Prepare the configuration locally.
 
@@ -19,7 +19,10 @@ These are configuration examples. No domain, Cloudflare policy, tunnel or existi
    cp -n .env.example .env
    chmod 600 .env
    cp -n routes.example.yaml routes.yaml
+   ./set-tunnel-token.sh
    ```
+
+   Paste the tunnel token into the hidden prompt. Keep it out of `.env`. Only the connector mounts `.secrets/tunnel-token` as a [Compose secret](https://docs.docker.com/compose/how-tos/use-secrets/) for [--token-file](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token-file). The private directory must remain mode 0700. To rotate, run the script again and then `docker compose up -d --force-recreate cloudflared`.
 
    Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag, and the raw secrets in `.env`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
 
@@ -28,15 +31,18 @@ These are configuration examples. No domain, Cloudflare policy, tunnel or existi
    ```sh
    ./preflight.sh && docker compose up -d --wait
    docker compose ps
+   docker compose logs --tail 20 cloudflared
    docker compose exec mcp-proxy curl -si http://127.0.0.1:9080/orca
    ```
 
-   Preflight validates Compose, checks the external network, builds and tests the image, validates configuration, then sends unauthenticated GETs from Docker. It expects 401 or 405. Neither proves the upstream token is correct. The local curl must return 401 without an Access assertion. Health checks cover the Access key cache. They do not call upstream tools.
+   Preflight validates Compose, checks for a tunnel token, runs the connector version command, builds and tests the proxy, validates configuration and sends unauthenticated GETs from Docker. It expects 401 or 405. Neither proves the upstream token is correct. The local curl must return 401 without an Access assertion. Health checks cover the Access key cache. They do not call upstream tools.
 
    For an unreachable Mac endpoint, check the host service, OrbStack host access and port first. The Orca bridge expects a loopback Host header, which the example sets independently of the Docker destination. A Host override cannot make an unreachable TCP service reachable. Keep the original listeners on loopback. If host access is unavailable, keep the current tunnel in place and resolve connectivity before cutover.
 
-5. Adapt `Caddyfile.example` to the existing Caddy configuration. Validate and reload it. Route the Cloudflare Tunnel hostname to the private Caddy HTTP listener with the public Host preserved. Do not expose that origin directly. Keep the Access assertion header intact. Exclude credentials, cookies and request bodies from logs. Verify an unauthenticated public call is challenged by Access before attaching a client.
-6. Connect one URL at a time. Verify OAuth, MCP initialize and tools/list with the intended identity, then verify a denied identity. Check the tool list before permitting any writes. Keep the old Orca tunnel until the new connection passes. To roll back, remove the new tunnel ingress, revert the Caddy addition and run `docker compose down` here.
+5. Confirm the tunnel is healthy in Cloudflare. Compose waits for proxy readiness before starting the connector. A running connector alone does not confirm a registered connection. In **Networking → Tunnels**, open the tunnel and add a published application route. Set hostname `mcp.muchrm.me`, leave Path blank, choose type **HTTP** and URL `mcp-proxy:9080`. For a single combined field enter `http://mcp-proxy:9080`. The service name resolves on the Compose network. Do not point this route at localhost. Keep the Access assertion header intact.
+6. Verify an unauthenticated public call is challenged by Access. Connect one URL at a time. Verify OAuth, MCP initialize and tools/list with the intended identity, then verify a denied identity. Check the tool list before permitting any writes. Keep the old Orca tunnel until the new connection passes. To roll back, remove the new published route and run `docker compose down` in this project.
+
+If an existing Docker connector already serves this hostname, use only one connector setup. To keep that connector, attach it and the proxy to a common network, then run `docker compose up -d --build mcp-proxy` only. The bundled connector is the default for a dedicated tunnel.
 
 ## Migrating from per-route audiences
 
@@ -44,7 +50,7 @@ Remove every `audience_env` entry from the YAML and replace the old per-route AU
 
 ## Add another MCP
 
-Add a route under `routes` and its own token in `.env`. The existing `CF_AUD` covers the new route. The example below assumes an existing HTTP MCP service on the shared network. Replace the destination with the actual service.
+Add a route under `routes` and its own token in `.env`. The existing `CF_AUD` covers the new route. The example below assumes an existing HTTP MCP service sharing a Docker network with the proxy. Attach the proxy to the upstream network as well as its default network when needed. Replace the destination with the actual service.
 
 ```yaml
   arena:
