@@ -7,7 +7,7 @@ Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudf
 | `https://mcp.muchrm.me/orca` | `host.docker.internal:8765/mcp` | `X-Orca-Bridge-Token` |
 | `https://mcp.muchrm.me/mt5` | `host.docker.internal:22346/mcp` | Bearer |
 
-Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. Caddy and the existing Orca tunnel are independent of this stack.
+Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. The existing Orca tunnel is independent of this stack.
 
 ## Deploy on OrbStack
 
