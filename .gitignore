@@ -4,4 +4,6 @@ target/
 !.env.example
 routes.yaml
 .secrets/
+.secrets-*/
+/compose.override.yaml
 .DS_Store

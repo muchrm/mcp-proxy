@@ -7,7 +7,7 @@ Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudf
 | `https://mcp.muchrm.me/orca` | `host.docker.internal:8765/mcp` | `X-Orca-Bridge-Token` |
 | `https://mcp.muchrm.me/mt5` (disabled in the sample) | `host.docker.internal:22346/mcp` | Bearer |
 
-Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. The existing Orca tunnel is independent of this stack. Port 9080 is the internal service port. OrbStack can still route local Mac traffic to containers, so the proxy validates Access JWTs on every MCP route.
+Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:9080` → the configured MCP server. Compose starts both containers on its own network and publishes no host ports. Port 9080 is the internal service port. OrbStack can still route local Mac traffic to containers, so the proxy validates Access JWTs on every MCP route.
 
 ## Deploy on OrbStack
 
@@ -70,7 +70,16 @@ Add a route under `routes` and its own token in `.env`. The existing `CF_AUD` co
     token_env: ARENA_MCP_TOKEN
 ```
 
-Use `token_header: X-Project-Token` for raw custom headers. The default is `Authorization: Bearer <token>`. For mounted credentials, replace `token_env` with `token_file: /run/secrets/arena` and mount that file read-only with appropriate permissions. Environment variables are visible to Docker administrators. After a settings change run `docker compose run --rm --no-deps mcp-proxy --probe && docker compose up -d --force-recreate --wait`. Route changes require a restart only.
+Use `token_header: X-Project-Token` for raw custom headers. The default is `Authorization: Bearer <token>`. For mounted credentials, replace `token_env` with `token_file: /run/secrets/arena` and mount that file read-only with appropriate permissions. Environment variables are visible to Docker administrators. Keep any application-specific forwarder and its configuration in the upstream project. A local, ignored `compose.override.yaml` can attach the proxy to an existing private network and mount the individual credentials it needs. The proxy project owns only `mcp-proxy` and `cloudflared`.
+
+After changing routes, credentials or mounts, run:
+
+```sh
+docker compose run --rm --no-deps mcp-proxy --probe &&
+docker compose up -d --no-deps --force-recreate --wait mcp-proxy
+```
+
+This leaves the connector and upstream services running. Verify the new route with a read-only MCP call.
 
 ## Boundaries
 

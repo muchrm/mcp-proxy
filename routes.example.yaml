@@ -10,7 +10,3 @@ routes:
   #   upstream: http://host.docker.internal:22346/mcp
   #   host_header: 127.0.0.1:22346
   #   token_env: MT5_MCP_TOKEN
-  # Enable only when the service has its own MCP endpoint and credential.
-  # morning-brief:
-  #   upstream: http://morning-brief:8080/mcp
-  #   token_env: MORNING_BRIEF_MCP_TOKEN
