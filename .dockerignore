@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/*.rs
+!core/
+!core/Cargo.toml
+!core/src/
+!core/src/*.rs
+!core/src/test-vectors.json
+!routes.example.yaml

@@ -1,0 +1,22 @@
+services:
+  mcp-proxy:
+    build: .
+    image: local/mcp-proxy:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - type: bind
+        source: ./routes.yaml
+        target: /etc/mcp-proxy/routes.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [proxy]
+networks:
+  proxy:
+    external: true
+    name: personal-proxy

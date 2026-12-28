@@ -1,0 +1,11 @@
+# HTTP origin for cloudflared on the shared private Docker network.
+# Forward the public Host unchanged. Keep Access credentials out of access logs.
+http://mcp.muchrm.me {
+    @internal path /healthz
+    respond @internal 404
+    reverse_proxy mcp-proxy:9080 {
+        header_up -Authorization
+        header_up -Cookie
+        flush_interval -1
+    }
+}

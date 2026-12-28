@@ -1,0 +1,7 @@
+target/
+.env
+.env.*
+!.env.example
+routes.yaml
+.secrets/
+.DS_Store
