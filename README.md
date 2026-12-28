@@ -25,7 +25,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 
    Set `CF_TEAM` to the team slug, `CF_AUD` to the shared 64-character hex tag, and the raw secrets in `.env`. The usual host files are `~/.local/share/orca-mcp-bridge/.secrets/http-token` and `~/.mt5mcp/token`. Check the active service settings. Avoid displaying credentials in terminal output. Remove any unused routes from `routes.yaml`. The YAML contains references only and must be readable by container UID 65532. Set `public_origin` to the HTTPS origin without a trailing slash.
 
-4. Start the stack. Optionally run `./preflight.sh` first to test connectivity before starting the tunnel.
+4. Start the stack. See [Optional diagnostics](#optional-diagnostics) to check connectivity before startup.
 
    ```sh
    docker compose up -d --build --wait
@@ -34,7 +34,7 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
    docker compose exec mcp-proxy curl -si http://127.0.0.1:9080/orca
    ```
 
-   Preflight validates Compose, checks for a tunnel token, runs the connector version command, builds and tests the proxy, validates configuration and sends unauthenticated GETs from Docker. It expects 401 or 405. Neither proves the upstream token is correct. The local curl must return 401 without an Access assertion. Health checks cover the Access key cache. They do not call upstream tools.
+   The local curl must return 401 without an Access assertion. Health checks cover the Access key cache. They do not call upstream tools.
 
    For an unreachable Mac endpoint, check the host service, OrbStack host access and port first. The Orca bridge expects a loopback Host header, which the example sets independently of the Docker destination. A Host override cannot make an unreachable TCP service reachable. Keep the original listeners on loopback. If host access is unavailable, keep the current tunnel in place and resolve connectivity before cutover.
 
@@ -42,6 +42,19 @@ Cloudflare Access → Cloudflare Tunnel → `cloudflared` → `http://mcp-proxy:
 6. Verify an unauthenticated public call is challenged by Access. Connect one URL at a time. Verify OAuth, MCP initialize and tools/list with the intended identity, then verify a denied identity. Check the tool list before permitting any writes. Keep the old Orca tunnel until the new connection passes. To roll back, remove the new published route and run `docker compose down` in this project.
 
 This Compose stack requires a dedicated tunnel token. If you already have a connector serving the hostname, avoid starting an extra replica by accident.
+
+## Optional diagnostics
+
+Run these commands from the project directory to check Compose, the connector and upstream connectivity without starting the tunnel.
+
+```sh
+docker compose config --quiet
+docker compose run --rm --no-deps cloudflared --version
+docker compose build mcp-proxy
+docker compose run --rm --no-deps mcp-proxy --probe
+```
+
+The probe sends unauthenticated GET requests from Docker. A 401 or 405 indicates that the endpoint responded. Verify the upstream credentials separately through an authenticated MCP connection.
 
 ## Migrating from per-route audiences
 
