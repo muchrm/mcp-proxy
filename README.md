@@ -74,9 +74,9 @@ Add a route under `routes` and its own token in `.env`. The existing `CF_AUD` co
 For a service behind an HTTPS reverse proxy on port 443, such as Caddy on a Tailscale node, use its `https://` URL. Replace the placeholder hostname and path with the real ones:
 
 ```yaml
-  teslamate:
-    upstream: https://teslamate.example-tailnet.ts.net/mcp
-    token_env: TESLAMATE_MCP_TOKEN
+  remote-mcp:
+    upstream: https://mcp-node.example-tailnet.ts.net/mcp
+    token_env: REMOTE_MCP_TOKEN
 ```
 
 The upstream hostname sets the TLS server name (SNI) and must match the certificate. `host_header` changes only the HTTP Host. Certificates must be current and chain to the bundled public Mozilla roots. Let's Encrypt certificates issued through Tailscale qualify. Self-signed certificates and Caddy's internal CA are rejected, and there is no setting to skip verification. The proxy container must be able to resolve and reach the hostname. The connection is outbound, so no port needs publishing.
