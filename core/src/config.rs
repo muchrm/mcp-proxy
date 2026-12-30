@@ -78,12 +78,12 @@ impl Config {
                 .context("missing upstream authority")?
                 .as_str();
             ensure!(
-                uri.scheme_str() == Some("http")
+                matches!(uri.scheme_str(), Some("http" | "https"))
                     && !authority.contains('@')
                     && uri.query().is_none()
                     && !r.upstream.contains('#')
                     && uri.host().is_some_and(|h| !h.is_empty()),
-                "expected private http endpoint on /{path}"
+                "expected private http or https endpoint on /{path}"
             );
             let host = r.host_header.as_deref().unwrap_or(authority);
             ensure!(
