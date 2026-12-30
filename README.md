@@ -1,6 +1,6 @@
 # mcp-proxy
 
-Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudflare Access application covers the entire hostname. Each route has an exact public path and a separate upstream credential. Clients register each URL separately. Tools, sessions and permissions stay with each server.
+Rust + Axum reverse proxy for separate Streamable HTTP MCP endpoints. One Cloudflare Access application covers the entire hostname. Each route has an exact public path and a separate upstream credential. Clients can register individual route URLs or use the optional dynamic gateway.
 
 | Public endpoint | Private Docker destination | Credential |
 | --- | --- | --- |
@@ -83,6 +83,27 @@ docker compose exec -T mcp-proxy mcp-proxy --probe
 
 This leaves the connector and upstream services running. Verify the new route with a read-only MCP call.
 
+## Optional dynamic gateway
+
+Set `gateway.enabled: true` and explicitly add a `gateway` section to each participating route. Register `https://mcp.muchrm.me/mcp` as a Streamable HTTP MCP server using the same Cloudflare Access application. The sample configuration includes a disabled example. An existing route named `mcp` must be renamed before enabling the gateway.
+
+The gateway exposes four MCP tools.
+
+| Tool | Arguments and result |
+| --- | --- |
+| `list_services` | Lists the opted-in route names, including services that are currently unreachable. |
+| `search_tools` | Optional `query` matches names and descriptions case-insensitively. Optional `service` limits the search to one route. Results include permitted tools and an `unavailableServices` list. |
+| `describe_tool` | Requires `service` and `name`. Returns the permitted tool definition, including its input schema. |
+| `call_tool` | Requires `service` and `name`. Passes the optional `arguments` object to the permitted upstream tool and returns its MCP tool result. |
+
+Configure exact, case-sensitive names in global `gateway.tools.allow` and `gateway.tools.block`, and in each participating route's `gateway.allow` and `gateway.block`. A tool must pass every specified allow list. Either block list takes precedence. Omit an allow list to leave that level unrestricted. An empty allow list denies every tool. An explicit route `gateway: {}` inherits the global policy. A route without a gateway section is unavailable through `/mcp`.
+
+The same policy applies to tool listing and execution on participating direct routes, for example `/orca`. Those routes accept initialize, ping, initialized and cancelled notifications, tools/list, tools/call and session DELETE. They return filtered listings as JSON and preserve upstream cursors, so a page can be empty and still have a next cursor. GET streams, resume, prompts, resources and task methods are unavailable on participating direct routes. Each direct session handle is scoped to its route, verified Access subject and proxy process. With a subjectless assertion, the handle is scoped to that assertion. After a restart or a change of proxy process, clients reinitialize.
+
+The gateway accepts one JSON-RPC message per POST. It opens a fresh upstream MCP session for each operation and attempts to close it when finished. Gateway requests use bounded JSON or SSE responses, a 15-second upstream operation budget and up to one second for session cleanup. Discovery reads up to 16 upstream pages per service, with a shared 15-second search budget. Gateway calls relay the final tool result and do not relay progress, server-initiated requests or resumable streams. A timed-out tool may still have run upstream.
+
+Policy applies to named tools on configured routes. Keep upstreams private and avoid exposing the same service through another route, hostname or port with weaker rules. Startup rejects identical upstream URIs if any of those routes participates. The gateway applies the same policy to all approved Access identities. Upstream credentials and upstream tool permissions still govern what an allowed tool can do.
+
 ## Usage history
 
 Run these from the deployed Compose project. The first command shows the newest 30 calls. The limit accepts 1 to 1000.
@@ -93,9 +114,9 @@ docker compose exec -T mcp-proxy mcp-proxy --usage --route /orca --tool list_bot
 docker compose exec -T mcp-proxy mcp-proxy --usage --route /morning-brief --limit 50
 ```
 
-The columns show UTC request time, verified Access email (fallback subject ID or `verified`), route, MCP method, tool name, HTTP status and milliseconds until response headers. Calls rejected before identity verification show `unknown`. An account shared across clients cannot distinguish ChatGPT from another client. HTTP 200 can include an MCP error. Streaming bodies are never inspected.
+The columns show UTC request time, verified Access email (fallback subject ID or `verified`), route, MCP method, tool name, HTTP status and milliseconds until response headers. Calls rejected before identity verification show `unknown`. An account shared across clients cannot distinguish ChatGPT from another client. HTTP 200 can include an MCP error. Participating tool listings and gateway responses are inspected to apply the tool policy.
 
-Only configured routes are recorded. Health checks, unknown routes, query strings, headers, request IDs, arguments and results are excluded. Only recognized methods and simple tool names from authenticated requests are shown. Treat tool names as client-supplied labels. Docker administrators can read this personal data. Logs begin at deployment and are best effort. A full queue, shutdown or write failure can lose entries.
+Only configured routes and the enabled gateway are recorded. Health checks, unknown routes, query strings, headers, request IDs, arguments and results are excluded. Only recognized methods and simple tool names from authenticated requests are shown. Treat tool names as client-supplied labels. Docker administrators can read this personal data. Logs begin at deployment and are best effort. A full queue, shutdown or write failure can lose entries.
 
 Set `USAGE_LOG_RETENTION_DAYS=7` in `.env` to change the rolling window (positive whole days, default 7), then run:
 
@@ -108,8 +129,8 @@ The CLI hides expired entries immediately. SQLite deletes expired rows on startu
 ## Boundaries
 
 - Access checks the user policy. The proxy [validates the signed Access JWT](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) using the team JWKS, RS256, issuer, app type, time and shared application audience. Key refresh runs every five minutes. A missing initial key set prevents startup. Keys older than one hour fail closed.
-- All allowed callers on a route share its upstream credential. The proxy does not identify the AI client by User-Agent, enforce per-tool rules or turn a powerful credential into a read-only one. Keep trading restrictions in the MT5 server. A separate watcher allowlist does not protect direct MCP access.
-- Use trusted, private HTTP upstreams only. Client-supplied URLs, query strings and redirects are rejected. Only selected MCP headers pass through. Requests allow POST, GET and DELETE, up to 2 MiB, with a 15-second body timeout and 120 seconds to upstream headers. SSE response bodies stream without a total deadline. Legacy SSE and stdio transports need a separate adapter.
+- All allowed callers on a route share its upstream credential. The proxy does not identify the AI client by User-Agent. Gateway tool policy covers only opted-in routes. Keep trading restrictions in the MT5 server.
+- Use trusted, private HTTP upstreams only. Client-supplied URLs, query strings and redirects are rejected. Only selected MCP headers pass through. Requests allow POST, GET and DELETE, up to 2 MiB, with a 15-second body timeout and 120 seconds to upstream headers. SSE bodies on ordinary direct routes stream without a total deadline. Legacy SSE and stdio transports need a separate adapter.
 - A supplied Origin must equal `public_origin`. Native clients may omit it. This version targets server-side clients. It has no browser CORS layer.
 - `/healthz` is internal. Keep production secrets out of Git, the image and issue reports.
 
@@ -122,4 +143,4 @@ cargo test
 cargo build --release
 ```
 
-The core tests use public test vectors signed with a discarded key and in-memory HTTP/1 streams. No production credentials or upstream calls are required. The root test parses the sample YAML. For native runs export the variables yourself, set `ROUTES_FILE` if needed and use `cargo run -- --check` for local configuration validation. The native default bind is 127.0.0.1:9080.
+The core tests use public test vectors signed with a discarded key, in-memory HTTP/1 streams and loopback fake MCP servers. No production credentials or upstream calls are required. The root test parses the sample YAML. For native runs export the variables yourself, set `ROUTES_FILE` if needed and use `cargo run -- --check` for local configuration validation. The native default bind is 127.0.0.1:9080.

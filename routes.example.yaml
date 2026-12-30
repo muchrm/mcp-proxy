@@ -1,10 +1,19 @@
 public_origin: https://mcp.muchrm.me
+gateway:
+  enabled: false
+  # tools:
+  #   allow: [list_bots]
+  #   block: [delete_bot]
 routes:
   orca:
     upstream: http://host.docker.internal:8765/mcp
     host_header: 127.0.0.1:8765
     token_env: ORCA_MCP_TOKEN
     token_header: X-Orca-Bridge-Token
+    # Add this section to opt in when the gateway is enabled.
+    # gateway:
+    #   allow: [list_bots]
+    #   block: [delete_bot]
   # Optional. Verify MT5 tool permissions before enabling this route.
   # mt5:
   #   upstream: http://host.docker.internal:22346/mcp

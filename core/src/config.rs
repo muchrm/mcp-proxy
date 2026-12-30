@@ -11,6 +11,8 @@ use std::{
 pub struct Config {
     pub(crate) routes: HashMap<String, RouteConfig>,
     pub(crate) public_origin: String,
+    #[serde(default)]
+    gateway: GatewayConfig,
 }
 
 #[derive(Deserialize)]
@@ -21,6 +23,36 @@ pub(crate) struct RouteConfig {
     token_env: Option<String>,
     token_file: Option<String>,
     token_header: Option<String>,
+    gateway: Option<ToolPolicy>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ToolPolicy {
+    #[serde(deserialize_with = "explicit_allow")]
+    allow: Option<HashSet<String>>,
+    block: HashSet<String>,
+}
+
+fn explicit_allow<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HashSet<String>>, D::Error> {
+    HashSet::deserialize(deserializer).map(Some)
+}
+
+impl ToolPolicy {
+    pub fn permits(&self, name: &str) -> bool {
+        !name.is_empty()
+            && !self.block.contains(name)
+            && self.allow.as_ref().is_none_or(|allow| allow.contains(name))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct GatewayConfig {
+    pub enabled: bool,
+    pub tools: ToolPolicy,
 }
 
 pub(crate) struct Route {
@@ -28,11 +60,13 @@ pub(crate) struct Route {
     pub host: HeaderValue,
     pub name: HeaderName,
     pub secret: HeaderValue,
+    pub gateway: Option<ToolPolicy>,
 }
 pub struct Settings {
     pub(crate) issuer: String,
     pub(crate) audience: String,
     pub(crate) origin: String,
+    pub(crate) gateway: GatewayConfig,
     pub(crate) routes: HashMap<String, Route>,
 }
 fn label(s: &str) -> bool {
@@ -71,6 +105,10 @@ impl Config {
             ensure!(
                 label(&path) && path != "healthz",
                 "invalid or reserved route"
+            );
+            ensure!(
+                !self.gateway.enabled || path != "mcp",
+                "route /mcp conflicts with the enabled gateway"
             );
             let uri: Uri = r.upstream.parse().context("bad upstream URI")?;
             let authority = uri
@@ -129,14 +167,28 @@ impl Config {
                     host,
                     name,
                     secret,
+                    gateway: r.gateway,
                 },
             );
+        }
+        if self.gateway.enabled {
+            for (path, route) in &routes {
+                if route.gateway.is_some() {
+                    ensure!(
+                        !routes.iter().any(|(other_path, other)| {
+                            other_path != path && other.uri == route.uri
+                        }),
+                        "gateway route {path} shares its upstream URI with another route"
+                    );
+                }
+            }
         }
         Ok(Settings {
             issuer: format!("https://{team}.cloudflareaccess.com"),
             audience,
             origin: self.public_origin,
             routes,
+            gateway: self.gateway,
         })
     }
 }
