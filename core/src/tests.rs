@@ -7,13 +7,13 @@ use std::convert::Infallible;
 fn fixtures() -> Value {
     serde_json::from_str(include_str!("test-vectors.json")).unwrap()
 }
-fn spec() -> Value {
+pub(crate) fn spec() -> Value {
     json!({"public_origin":"https://mcp.example.org","routes":{
         "orca":{"upstream":"http://host.docker.internal:8765/mcp","host_header":"127.0.0.1:8765","token_header":"X-Orca-Bridge-Token","token_env":"ORCA"},
         "mt5":{"upstream":"http://host.docker.internal:22346/mcp","token_env":"MT5"}
     }})
 }
-fn load(spec: Value) -> anyhow::Result<Settings> {
+pub(crate) fn load(spec: Value) -> anyhow::Result<Settings> {
     serde_json::from_value::<Config>(spec)?.resolve(|name| {
         Some(match name {
             "CF_TEAM" => "team".into(),
@@ -25,14 +25,17 @@ fn load(spec: Value) -> anyhow::Result<Settings> {
     })
 }
 fn proxy() -> Proxy {
-    let cfg = load(spec()).unwrap();
+    proxy_for(spec())
+}
+pub(crate) fn proxy_for(spec: Value) -> Proxy {
+    let cfg = load(spec).unwrap();
     let access = Access::new(
         cfg.issuer.clone(),
         serde_json::from_value(fixtures()).unwrap(),
     );
     Proxy::new(cfg, access)
 }
-fn req(route: &str, vector: &str) -> Request<Full<Bytes>> {
+pub(crate) fn req(route: &str, vector: &str) -> Request<Full<Bytes>> {
     Request::post(route)
         .header(
             "cf-access-jwt-assertion",
@@ -187,6 +190,10 @@ fn bad_config_is_rejected() {
         ("token_header", "Host"),
         ("unknown", "foo"),
         ("upstream", "http://user@host/mcp"),
+        ("upstream", "https://user@host/mcp"),
+        ("upstream", "https://host/mcp?target=evil"),
+        ("upstream", "ftp://host/mcp"),
+        ("upstream", "/mcp"),
     ] {
         let mut cfg = spec();
         cfg["routes"]["orca"][field] = json!(value);

@@ -10,3 +10,7 @@ routes:
   #   upstream: http://host.docker.internal:22346/mcp
   #   host_header: 127.0.0.1:22346
   #   token_env: MT5_MCP_TOKEN
+  # Optional. Placeholder for an HTTPS upstream with a publicly trusted certificate.
+  # teslamate:
+  #   upstream: https://teslamate.example-tailnet.ts.net/mcp
+  #   token_env: TESLAMATE_MCP_TOKEN

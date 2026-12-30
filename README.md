@@ -71,6 +71,16 @@ Add a route under `routes` and its own token in `.env`. The existing `CF_AUD` co
     token_env: ARENA_MCP_TOKEN
 ```
 
+For a service behind an HTTPS reverse proxy on port 443, such as Caddy on a Tailscale node, use its `https://` URL. Replace the placeholder hostname and path with the real ones:
+
+```yaml
+  teslamate:
+    upstream: https://teslamate.example-tailnet.ts.net/mcp
+    token_env: TESLAMATE_MCP_TOKEN
+```
+
+The upstream hostname sets the TLS server name (SNI) and must match the certificate. `host_header` changes only the HTTP Host. Certificates must be current and chain to the bundled public Mozilla roots. Let's Encrypt certificates issued through Tailscale qualify. Self-signed certificates and Caddy's internal CA are rejected, and there is no setting to skip verification. The proxy container must be able to resolve and reach the hostname. The connection is outbound, so no port needs publishing.
+
 Use `token_header: X-Project-Token` for raw custom headers. The default is `Authorization: Bearer <token>`. For mounted credentials, replace `token_env` with `token_file: /run/secrets/arena` and mount that file read-only with appropriate permissions. Environment variables are visible to Docker administrators. Keep any application-specific forwarder and its configuration in the upstream project. A local, ignored `compose.override.yaml` can attach the proxy to an existing private network and mount the individual credentials it needs. The proxy project owns only `mcp-proxy` and `cloudflared`.
 
 After changing routes, credentials or mounts, run:
@@ -109,7 +119,7 @@ The CLI hides expired entries immediately. SQLite deletes expired rows on startu
 
 - Access checks the user policy. The proxy [validates the signed Access JWT](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) using the team JWKS, RS256, issuer, app type, time and shared application audience. Key refresh runs every five minutes. A missing initial key set prevents startup. Keys older than one hour fail closed.
 - All allowed callers on a route share its upstream credential. The proxy does not identify the AI client by User-Agent, enforce per-tool rules or turn a powerful credential into a read-only one. Keep trading restrictions in the MT5 server. A separate watcher allowlist does not protect direct MCP access.
-- Use trusted, private HTTP upstreams only. Client-supplied URLs, query strings and redirects are rejected. Only selected MCP headers pass through. Requests allow POST, GET and DELETE, up to 2 MiB, with a 15-second body timeout and 120 seconds to upstream headers. SSE response bodies stream without a total deadline. Legacy SSE and stdio transports need a separate adapter.
+- Use trusted, private HTTP or HTTPS upstreams only. Plain HTTP is unencrypted, so keep it on the local host or Docker network. Client-supplied URLs, query strings and redirects are rejected. Only selected MCP headers pass through. Requests allow POST, GET and DELETE, up to 2 MiB, with a 15-second body timeout and 120 seconds to upstream headers. SSE response bodies stream without a total deadline. Legacy SSE and stdio transports need a separate adapter.
 - A supplied Origin must equal `public_origin`. Native clients may omit it. This version targets server-side clients. It has no browser CORS layer.
 - `/healthz` is internal. Keep production secrets out of Git, the image and issue reports.
 
@@ -122,4 +132,4 @@ cargo test
 cargo build --release
 ```
 
-The core tests use public test vectors signed with a discarded key and in-memory HTTP/1 streams. No production credentials or upstream calls are required. The root test parses the sample YAML. For native runs export the variables yourself, set `ROUTES_FILE` if needed and use `cargo run -- --check` for local configuration validation. The native default bind is 127.0.0.1:9080.
+The core tests use public test vectors signed with a discarded key and in-memory HTTP/1 streams. The TLS tests generate throwaway certificates and listen on loopback. No production credentials or upstream calls are required. The root test parses the sample YAML. For native runs export the variables yourself, set `ROUTES_FILE` if needed and use `cargo run -- --check` for local configuration validation. The native default bind is 127.0.0.1:9080.

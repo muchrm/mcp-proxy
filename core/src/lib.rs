@@ -7,6 +7,7 @@ pub use config::{Config, Settings};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode as Code};
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::body::Body;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, builderstates::WantsSchemes};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::TokioExecutor,
@@ -16,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::timeout;
 use usage::{Event, Logger, Metadata};
 
+type Upstream = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 type Reply = Response<UnsyncBoxBody<Bytes, hyper::Error>>;
 const REQ_HEADERS: &[&str] = &[
     "accept",
@@ -38,7 +40,7 @@ pub struct Proxy {
     config: Settings,
     access: Access,
     logger: Option<Logger>,
-    client: Client<HttpConnector, Full<Bytes>>,
+    client: Upstream,
 }
 
 fn simple(code: Code) -> Reply {
@@ -76,18 +78,36 @@ fn downstream<B: Body<Data = Bytes, Error = hyper::Error> + Send + 'static>(
     out
 }
 
-fn http_client() -> Client<HttpConnector, Full<Bytes>> {
+/// HTTPS upstreams must chain to the bundled public roots and match the upstream hostname.
+fn http_client() -> Upstream {
+    let tls = HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(crypto())
+        .expect("ring supports the default TLS versions");
+    client_with(tls)
+}
+
+// Same provider as the JWKS client. Deprecated upstream only for lacking post-quantum support.
+#[allow(deprecated)]
+fn crypto() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn client_with(tls: HttpsConnectorBuilder<WantsSchemes>) -> Upstream {
     let mut connector = HttpConnector::new();
+    connector.enforce_http(false);
     connector.set_connect_timeout(Some(Duration::from_secs(5)));
     Client::builder(TokioExecutor::new())
         .retry_canceled_requests(false)
-        .build(connector)
+        .build(tls.https_or_http().enable_http1().wrap_connector(connector))
 }
 
 impl Settings {
     /// Verify network reachability without sending credentials or dispatching tools.
     pub async fn probe(&self) -> anyhow::Result<()> {
-        let client = http_client();
+        self.probe_with(&http_client()).await
+    }
+
+    async fn probe_with(&self, client: &Upstream) -> anyhow::Result<()> {
         let mut ok = true;
         for (path, route) in &self.routes {
             let request = Request::get(route.uri.clone())
@@ -101,14 +121,14 @@ impl Settings {
                     ok &= matches!(status, Code::UNAUTHORIZED | Code::METHOD_NOT_ALLOWED);
                 }
                 _ => {
-                    eprintln!("{path} unreachable or timed out");
+                    eprintln!("{path} unreachable, timed out or failed TLS verification");
                     ok = false;
                 }
             }
         }
         anyhow::ensure!(
             ok,
-            "check network, Host and upstream authentication before exposing routes"
+            "check network, TLS certificate, Host and upstream authentication before exposing routes"
         );
         Ok(())
     }
@@ -275,3 +295,5 @@ impl Proxy {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tls_tests;
