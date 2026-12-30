@@ -30,7 +30,7 @@ fn proxy() -> Proxy {
         cfg.issuer.clone(),
         serde_json::from_value(fixtures()).unwrap(),
     );
-    Proxy::new(cfg, access)
+    Proxy::new(cfg, access).unwrap()
 }
 fn req(route: &str, vector: &str) -> Request<Full<Bytes>> {
     Request::post(route)
@@ -51,7 +51,7 @@ fn req(route: &str, vector: &str) -> Request<Full<Bytes>> {
 }
 fn run(f: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .unwrap()
         .block_on(f);
@@ -288,7 +288,7 @@ fn metadata_ignores_untrusted_headers_and_rejected_bodies() {
             r.headers_mut()
                 .insert("mcp-name", HeaderValue::from_static("forged"));
             let mut meta = Metadata::default();
-            let res = p.prepare_logged(r, 1500, &mut meta).await;
+            let res = p.validate(r, 1500, &mut meta).await;
             if vector == "shared" {
                 assert!(res.is_ok());
                 assert_eq!(meta.actor, "verified");
@@ -343,4 +343,351 @@ fn logger_records_only_known_routes_and_survives_reopen() {
     drop(db);
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(path).unwrap();
+}
+
+fn gateway_spec() -> Value {
+    let mut config = spec();
+    config["gateway"] = json!({
+        "enabled":true,
+        "tools":{"allow":["shared","global-block","local-block","global-only"],
+                 "block":["global-block"]}
+    });
+    config["routes"]["orca"]["gateway"] = json!({
+        "allow":["shared","global-block","local-block","local-only"],"block":["local-block"]
+    });
+    config
+}
+
+fn configured_proxy(config: Value) -> Proxy {
+    let cfg = load(config).unwrap();
+    let access = Access::new(
+        cfg.issuer.clone(),
+        serde_json::from_value(fixtures()).unwrap(),
+    );
+    Proxy::new(cfg, access).unwrap()
+}
+
+fn rpc_request(path: &str, json: Value) -> Request<Full<Bytes>> {
+    let mut request = req(path, "shared").map(|_| Full::new(Bytes::from(json.to_string())));
+    request.headers_mut().remove("mcp-session-id");
+    request
+}
+
+async fn body_json(reply: Reply) -> Value {
+    serde_json::from_slice(&reply.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[test]
+fn policy_is_opt_in_and_rejects_conflicting_routes() {
+    run(async {
+        let mut config = gateway_spec();
+        config["routes"]["mcp"] = config["routes"]["orca"].take();
+        config["routes"].as_object_mut().unwrap().remove("orca");
+        assert!(load(config.clone()).is_err());
+        config["gateway"]["enabled"] = json!(false);
+        assert!(load(config).is_ok());
+
+        let mut config = gateway_spec();
+        config["gateway"]["tools"]["allow"] = Value::Null;
+        assert!(load(config).is_err());
+
+        let mut config = gateway_spec();
+        config["routes"]["mt5"]["upstream"] = config["routes"]["orca"]["upstream"].clone();
+        assert!(load(config).is_err());
+
+        let mut config = gateway_spec();
+        config["gateway"]["enabled"] = json!(false);
+        let p = configured_proxy(config);
+        let batch = json!([{"jsonrpc":"2.0","id":1,"method":"tools/call",
+                           "params":{"name":"global-block"}}]);
+        assert_eq!(
+            p.handle_at(rpc_request("/mcp", batch.clone()), 1500)
+                .await
+                .status(),
+            Code::NOT_FOUND
+        );
+        assert!(p.prepare(rpc_request("/orca", batch), 1500).await.is_ok());
+    });
+}
+
+#[test]
+fn denied_calls_cannot_bypass_through_direct_routes() {
+    run(async {
+        let p = configured_proxy(gateway_spec());
+        for name in [
+            "global-block",
+            "local-block",
+            "global-only",
+            "local-only",
+            "unknown",
+        ] {
+            let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name}});
+            assert_eq!(
+                p.handle_at(rpc_request("/orca", call), 1500).await.status(),
+                Code::FORBIDDEN
+            );
+            let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"call_tool","arguments":{"service":"orca","name":name}}});
+            let result = body_json(p.handle_at(rpc_request("/mcp", call), 1500).await).await;
+            assert_eq!(
+                result["result"]["content"][0]["text"],
+                "Service or tool is not permitted"
+            );
+        }
+        for payload in [
+            json!([]),
+            json!([{"jsonrpc":"2.0","id":1,"method":"ping"}]),
+            json!({"method":"tools/call","params":{"name":"shared"}}),
+        ] {
+            assert_eq!(
+                p.handle_at(rpc_request("/orca", payload.clone()), 1500)
+                    .await
+                    .status(),
+                Code::BAD_REQUEST
+            );
+            assert_eq!(
+                body_json(p.handle_at(rpc_request("/mcp", payload), 1500).await).await["error"]["code"],
+                -32600
+            );
+        }
+        for body in [
+            br#"{"jsonrpc":"2.0","method":"ping","method":"tools/call","id":1}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"global-block","name":"shared"}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"shared"}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shared","arguments":[]}}"#,
+        ] {
+            let malformed = rpc_request("/orca", json!({})).map(|_| Full::new(Bytes::from_static(body)));
+            assert_eq!(p.handle_at(malformed, 1500).await.status(), Code::BAD_REQUEST);
+        }
+        let mut unauthorized = gateway_call("list_services", json!({}));
+        unauthorized.headers_mut().remove("cf-access-jwt-assertion");
+        assert_eq!(
+            p.handle_at(unauthorized, 1500).await.status(),
+            Code::UNAUTHORIZED
+        );
+        let listed = body_json(
+            p.handle_at(gateway_call("list_services", json!({})), 1500)
+                .await,
+        )
+        .await;
+        assert_eq!(
+            listed["result"]["content"][0]["text"],
+            r#"{"services":["orca"]}"#
+        );
+        let unconfigured = gateway_call("call_tool", json!({"service":"mt5","name":"shared"}));
+        let response = body_json(p.handle_at(unconfigured, 1500).await).await;
+        assert_eq!(
+            response["result"]["content"][0]["text"],
+            "Service or tool is not permitted"
+        );
+        for method in [
+            "tasks/get",
+            "prompts/get",
+            "resources/read",
+            "custom/execute",
+        ] {
+            let request = rpc_request("/orca", json!({"jsonrpc":"2.0","id":1,"method":method}));
+            assert_eq!(p.handle_at(request, 1500).await.status(), Code::FORBIDDEN);
+        }
+        let request = rpc_request(
+            "/orca",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"shared"}}),
+        );
+        assert!(p.prepare(request, 1500).await.is_ok());
+        assert!(p.prepare(req("/mt5", "shared"), 1500).await.is_ok());
+        let mut config = gateway_spec();
+        config["routes"]["orca"]["gateway"]["allow"] = json!([]);
+        let request = rpc_request(
+            "/orca",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"shared"}}),
+        );
+        assert_eq!(
+            configured_proxy(config)
+                .handle_at(request, 1500)
+                .await
+                .status(),
+            Code::FORBIDDEN
+        );
+    });
+}
+
+fn gateway_call(tool: &str, args: Value) -> Request<Full<Bytes>> {
+    rpc_request(
+        "/mcp",
+        json!({"jsonrpc":"2.0","id":42,"method":"tools/call",
+        "params":{"name":tool,"arguments":args}}),
+    )
+}
+
+#[test]
+fn gateway_discovery_execution_and_direct_filter_use_real_http() {
+    run(async {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sequence = Arc::new(AtomicUsize::new(0));
+        let server_calls = calls.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (conn, _) = listener.accept().await.unwrap();
+                let calls = server_calls.clone();
+                let sequence = sequence.clone();
+                tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+                    TokioIo::new(conn),
+                    hyper::service::service_fn(move |req: Request<Incoming>| {
+                        let calls = calls.clone();
+                        let sequence = sequence.clone();
+                        async move {
+                            let (parts, body) = req.into_parts();
+                            assert_eq!(parts.uri.path(), "/mcp");
+                            assert_eq!(parts.headers["x-orca-bridge-token"], "orca-secret");
+                            assert!(!parts.headers.contains_key("cookie"));
+                            assert!(!parts.headers.contains_key("authorization"));
+                            assert!(!parts.headers.contains_key("cf-access-jwt-assertion"));
+                            let session = parts.headers.get("mcp-session-id")
+                                .map(|v| v.to_str().unwrap().to_owned());
+                            let bytes = body.collect().await.unwrap().to_bytes();
+                            let mut response = Response::builder();
+                            let reply = if parts.method == Method::DELETE {
+                                calls.lock().unwrap().push(("DELETE".into(), session));
+                                response = response.status(204);
+                                Bytes::new()
+                            } else {
+                                let message: Value = serde_json::from_slice(&bytes).unwrap();
+                                let method = message["method"].as_str().unwrap();
+                                calls.lock().unwrap().push((method.to_owned(), session));
+                                let result = match method {
+                                    "notifications/initialized" => {
+                                        return Ok::<_, Infallible>(response.status(202)
+                                            .body(Full::new(Bytes::new())).unwrap());
+                                    }
+                                    "initialize" => {
+                                        let index = sequence.fetch_add(1, Ordering::Relaxed);
+                                        response = response.header("mcp-session-id", format!("server-{index}"));
+                                        json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}}})
+                                    }
+                                    "tools/list" if message["params"]["cursor"] == "page2" => {
+                                        json!({"tools":[{"name":"shared","description":"Find entries",
+                                            "inputSchema":{"type":"object"}}]})
+                                    }
+                                    "tools/list" => json!({"tools":[{"name":"local-only"},
+                                        {"name":"global-only"},{"name":"local-block"},{"name":"global-block"}],
+                                        "nextCursor":"page2"}),
+                                    "tools/call" => {
+                                        assert_eq!(message["params"]["name"], "shared");
+                                        json!({"content":[{"type":"text","text":"called"}]})
+                                    }
+                                    _ => panic!("Unexpected method {method}"),
+                                };
+                                let envelope = json!({"jsonrpc":"2.0","id":message["id"],"result":result});
+                                if method == "tools/list" {
+                                    response = response.header("content-type", "text/event-stream");
+                                    Bytes::from(format!("event: message\r\ndata: {envelope}\r\n\r\n"))
+                                } else {
+                                    response = response.header("content-type", "application/json");
+                                    Bytes::from(envelope.to_string())
+                                }
+                            };
+                            Ok::<_, Infallible>(response.body(Full::new(reply)).unwrap())
+                        }
+                    }),
+                ));
+            }
+        });
+        // Reserve a TCP port with no HTTP server and make it close connections.
+        let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = unavailable.local_addr().unwrap();
+        let dead_server = tokio::spawn(async move {
+            while let Ok((conn, _)) = unavailable.accept().await {
+                drop(conn);
+            }
+        });
+        let mut config = gateway_spec();
+        config["routes"]["orca"]["upstream"] = json!(format!("http://{addr}/mcp"));
+        config["routes"]["mt5"]["upstream"] = json!(format!("http://{dead_addr}/mcp"));
+        config["routes"]["mt5"]["gateway"] = json!({});
+        let p = configured_proxy(config);
+
+        let request = gateway_call("search_tools", json!({"query":"entries"}));
+        let result = body_json(p.handle_at(request, 1500).await).await;
+        let result: Value =
+            serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            result["tools"],
+            json!([{"service":"orca","name":"shared","description":"Find entries"}])
+        );
+        assert_eq!(result["unavailableServices"], json!(["mt5"]));
+        let describe = gateway_call("describe_tool", json!({"service":"orca","name":"shared"}));
+        let result = body_json(p.handle_at(describe, 1500).await).await;
+        assert!(
+            result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("inputSchema")
+        );
+        let call = gateway_call("call_tool", json!({"service":"orca","name":"shared"}));
+        let result = p.handle_at(call, 1500).await;
+        assert!(!result.headers().contains_key("mcp-session-id"));
+        assert_eq!(
+            body_json(result).await["result"]["content"][0]["text"],
+            "called"
+        );
+
+        let mut forged = gateway_call("call_tool", json!({"service":"orca","name":"shared"}));
+        forged
+            .headers_mut()
+            .insert("mcp-session-id", HeaderValue::from_static("server-0"));
+        assert_eq!(p.handle_at(forged, 1500).await.status(), Code::NOT_FOUND);
+        let init = rpc_request(
+            "/orca",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        );
+        let reply = p.handle_at(init, 1500).await;
+        let handle = reply.headers()["mcp-session-id"].clone();
+        assert_ne!(handle, "server-3");
+        let mut direct = rpc_request(
+            "/orca",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        );
+        direct
+            .headers_mut()
+            .insert("mcp-session-id", handle.clone());
+        let result = body_json(p.handle_at(direct, 1500).await).await;
+        assert_eq!(result["result"]["tools"], json!([]));
+        assert_eq!(result["result"]["nextCursor"], "page2");
+        let mut raw = rpc_request(
+            "/orca",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        );
+        raw.headers_mut()
+            .insert("mcp-session-id", HeaderValue::from_static("server-3"));
+        assert_eq!(p.handle_at(raw, 1500).await.status(), Code::NOT_FOUND);
+        let mut cross_route = rpc_request(
+            "/mt5",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        );
+        cross_route.headers_mut().insert("mcp-session-id", handle);
+        assert_eq!(
+            p.handle_at(cross_route, 1500).await.status(),
+            Code::NOT_FOUND
+        );
+        let records = calls.lock().unwrap();
+        let used: Vec<_> = records
+            .iter()
+            .filter_map(|(method, session)| {
+                (method == "DELETE").then_some(session.as_deref()).flatten()
+            })
+            .collect();
+        assert_eq!(used, ["server-0", "server-1", "server-2"]);
+        assert!(records.contains(&("tools/call".into(), Some("server-2".into()))));
+        assert!(records.contains(&("tools/list".into(), Some("server-3".into()))));
+        server.abort();
+        dead_server.abort();
+    });
 }

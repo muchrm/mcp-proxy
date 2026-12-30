@@ -49,8 +49,13 @@ fn actor(email: Option<String>, sub: Option<String>) -> String {
         .unwrap_or_else(|| "verified".into())
 }
 
+pub(crate) struct Identity {
+    pub actor: String,
+    pub subject: Option<String>,
+}
+
 impl Jwks {
-    fn check(&self, jwt: &str, issuer: &str, audience: &str, now: u64) -> Option<String> {
+    fn check(&self, jwt: &str, issuer: &str, audience: &str, now: u64) -> Option<Identity> {
         if jwt.len() > 16384 {
             return None;
         }
@@ -84,7 +89,10 @@ impl Jwks {
             && c.exp > now
             && c.iat <= now
             && c.nbf.is_none_or(|t| t <= now))
-        .then(|| actor(c.email, c.sub))
+        .then(|| Identity {
+            actor: actor(c.email, c.sub.clone()),
+            subject: c.sub.filter(|s| !s.is_empty()),
+        })
     }
 }
 
@@ -143,7 +151,7 @@ impl Access {
     pub(crate) async fn ready(&self) -> bool {
         self.cache.read().await.0.elapsed() < Duration::from_secs(3600)
     }
-    pub(crate) async fn identity(&self, token: &str, aud: &str, now: u64) -> Option<String> {
+    pub(crate) async fn identity(&self, token: &str, aud: &str, now: u64) -> Option<Identity> {
         let state = self.cache.read().await;
         if state.0.elapsed() >= Duration::from_secs(3600) {
             return None;
